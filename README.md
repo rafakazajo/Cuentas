@@ -9,7 +9,8 @@ Nace como sustituto de una hoja de Excel: mantiene sus mismos cálculos, pero co
 - **Gastos e ingresos** en dos monedas independientes: EUR (€) y KZT (₸).
 - **Reparto FIFO**: los ingresos cubren los gastos desde el más antiguo al más reciente.
 - **Puntos de control automáticos**: para cada ingreso indica en qué gasto se quedó y cuánto faltaba de él.
-- **Estado de cada gasto**: repuesto, parcialmente cubierto o pendiente, con barra de progreso.
+- **Estado de cada gasto**: repuesto, parcialmente cubierto (cuánto está cubierto y cuánto falta) o pendiente, con barra de progreso.
+- **Pagar lo que falta**: registra con un toque el pago del resto de un gasto (o de todo lo pendiente hasta él), sin hacer restas a mano. También hay importes rápidos al añadir un ingreso.
 - **Resumen**: pendiente total, porcentaje repuesto, ingresos sin asignar y pendiente por cuenta.
 - **Gastos repetitivos**:
   - Sugerencias con los conceptos más usados (rellenan importe y cuenta con un toque).

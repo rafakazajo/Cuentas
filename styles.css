@@ -326,6 +326,7 @@ textarea.input { height: 140px; padding: 12px 14px; resize: vertical; font-famil
 .btn.primary { background: var(--accent); color: var(--on-accent); }
 .btn.soft { background: var(--surface-2); }
 .btn.danger { background: var(--bad-soft); color: var(--bad); }
+.btn.pay { background: var(--ok-soft); color: var(--ok); }
 .btn svg { width: 20px; height: 20px; }
 .btn-row { display: flex; gap: 10px; margin-top: 20px; }
 .btn-row .btn { flex: 1; }
@@ -367,3 +368,7 @@ textarea.input { height: 140px; padding: 12px 14px; resize: vertical; font-famil
 
 /* Con una hoja abierta, el aviso aparece arriba para no tapar los botones. */
 .sheet-open .toast { bottom: auto; top: calc(12px + env(safe-area-inset-top)); }
+
+/* Gasto cubierto a medias: cuánto está cubierto y cuánto falta */
+.partial-txt { font-size: 12px; font-weight: 600; margin-top: 4px; color: var(--muted); }
+.partial-txt .ok { color: var(--ok); }

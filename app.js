@@ -232,6 +232,14 @@ function compute(currency) {
   });
   const totalExpense = cumulative;
 
+  // Lo que habría que pagar para dejar cubierto cada gasto: por FIFO, su pendiente
+  // más el de todos los gastos anteriores.
+  let pendingSoFar = 0;
+  for (const row of rows) {
+    pendingSoFar += row.pending;
+    row.pendingUpTo = pendingSoFar;
+  }
+
   // Reparto de cada ingreso: qué gastos cubre y dónde se queda (punto de control).
   let start = 0;
   const incomeRows = incomes.map(income => {
@@ -468,6 +476,7 @@ function viewSummary(calc) {
         <p>${partial
           ? `El último ingreso se quedó en <strong>${esc(r.expense.concept)}</strong> (${formatDay(r.expense.date)}): cubiertos ${money(r.covered, cur)}, faltan <strong class="num">${money(r.pending, cur)}</strong>.`
           : `Los ingresos cuadraron justo. El siguiente gasto por cubrir es <strong>${esc(r.expense.concept)}</strong> (${formatDay(r.expense.date)}, ${money(r.pending, cur)}).`}</p>
+        <div class="btn-col" style="margin-top:12px">${payButton(r, cur)}</div>
       </div>
     </div>`;
   } else if (calc.rows.length) {
@@ -558,9 +567,13 @@ function expenseRow(r, cur) {
   else status = '<span class="badge bad">Pendiente</span>';
 
   const partialBar = r.covered > 0 && r.pending > 0
-    ? `<div class="bar mini-bar"><span style="width:${Math.round((r.covered / e.cents) * 100)}%"></span></div>` : '';
+    ? `<div class="bar mini-bar"><span style="width:${Math.round((r.covered / e.cents) * 100)}%"></span></div>
+       <div class="partial-txt num"><span class="ok">Cubiertos ${money(r.covered, cur)}</span> de ${money(e.cents, cur)}</div>`
+    : '';
 
-  const cps = r.checkpoints.length
+  // En un gasto a medias el punto de control repetiría lo que ya dice "Faltan";
+  // se muestra solo como dato histórico cuando el gasto ya está cubierto.
+  const cps = r.checkpoints.length && r.pending === 0
     ? `<div class="cp-tag">${icon('flag')}Control: faltaban ${r.checkpoints.map(c => money(c.remaining, cur)).join(' / ')}</div>` : '';
 
   return `<div class="row ${r.pending === 0 ? 'paid' : ''} ${ui.selected.has(e.id) ? 'selected' : ''}" data-id="${e.id}" data-kind="expense">
@@ -763,7 +776,8 @@ function openExpenseForm(existing = null, preset = null) {
         <li><span>Repuesto por ingresos (FIFO)</span><strong class="num">${money(r.covered, existing.currency)}</strong></li>
         <li><span>Pendiente</span><strong class="num">${money(r.pending, existing.currency)}</strong></li>
         ${r.checkpoints.map(c => `<li><span>Punto de control (ingreso ${formatDay(c.income.date)})</span><strong class="num" style="color:var(--warn)">${money(c.remaining, existing.currency)}</strong></li>`).join('')}
-      </ul>`;
+      </ul>
+      ${r.pending ? `<div class="btn-col" style="margin-top:12px">${payButton(r, existing.currency)}</div>` : ''}`;
     }
   }
 
@@ -821,6 +835,12 @@ function openExpenseForm(existing = null, preset = null) {
     conceptInput.addEventListener('input', renderSuggestions);
 
     sheet.addEventListener('click', ev => {
+      const pay = ev.target.closest('[data-pay]');
+      if (pay) {
+        ev.stopPropagation(); // que no lo vuelva a registrar el manejador general
+        registerPayment(existing.currency, Number(pay.dataset.pay), pay.dataset.payNote);
+        return;
+      }
       const sug = ev.target.closest('[data-suggest]');
       if (sug) {
         const f = $('#fSuggest', sheet)._list[Number(sug.dataset.suggest)];
@@ -929,6 +949,7 @@ function openIncomeForm(existing = null, preset = null) {
           <input class="input num" id="fAmount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${data.cents ? amountToInput(data.cents) : ''}">
           <span class="cur" id="fCurSymbol">${CURRENCY_SYMBOL[currency]}</span>
         </div>
+        ${isEdit ? '' : '<div class="suggest" id="fQuick"></div>'}
       </div>
       ${dateField(data.date || todayISO())}
       <div class="field"><label for="fNote">Nota (opcional)</label>
@@ -946,7 +967,34 @@ function openIncomeForm(existing = null, preset = null) {
   openSheet(html, sheet => {
     const amountInput = $('#fAmount', sheet);
 
+    // Importes rápidos: lo que falta del gasto actual y todo lo pendiente.
+    function renderQuick() {
+      const box = $('#fQuick', sheet);
+      if (!box) return;
+      const calc = compute(currency);
+      const options = [];
+      if (calc.current) {
+        options.push({ cents: calc.current.pending, note: 'Pago: ' + calc.current.expense.concept,
+          label: `Resto de ${calc.current.expense.concept}` });
+      }
+      if (calc.pending && (!calc.current || calc.pending !== calc.current.pending)) {
+        options.push({ cents: calc.pending, note: 'Pago de todo lo pendiente', label: 'Todo lo pendiente' });
+      }
+      box._options = options;
+      box.innerHTML = options.map((o, idx) => `<button type="button" class="chip" data-quick="${idx}">
+        ${esc(o.label)} <small class="num">${money(o.cents, currency)}</small></button>`).join('');
+    }
+    renderQuick();
+
     sheet.addEventListener('click', ev => {
+      const q = ev.target.closest('[data-quick]');
+      if (q) {
+        const o = $('#fQuick', sheet)._options[Number(q.dataset.quick)];
+        amountInput.value = amountToInput(o.cents);
+        amountInput.classList.remove('error');
+        if (!$('#fNote', sheet).value) $('#fNote', sheet).value = o.note;
+        return;
+      }
       const d = ev.target.closest('[data-date]');
       if (d) { $('#fDate', sheet).value = d.dataset.date; return; }
       const c = ev.target.closest('[data-cur]');
@@ -954,6 +1002,7 @@ function openIncomeForm(existing = null, preset = null) {
         currency = c.dataset.cur;
         sheet.querySelectorAll('[data-cur]').forEach(b => b.setAttribute('aria-pressed', b.dataset.cur === currency));
         $('#fCurSymbol', sheet).textContent = CURRENCY_SYMBOL[currency];
+        renderQuick();
       }
     });
 
@@ -993,6 +1042,26 @@ function openIncomeForm(existing = null, preset = null) {
 
 function collectionFor(kind) {
   return kind === 'expense' ? state.expenses : state.incomes;
+}
+
+function registerPayment(currency, cents, note) {
+  const snap = snapshot();
+  state.incomes.push({ id: uid(), seq: nextSeq(), date: todayISO(), cents, currency, note });
+  save();
+  closeSheet();
+  render();
+  showToast(`Pago de ${money(cents, currency)} registrado`, () => restore(snap));
+}
+
+/** Botón para pagar lo que falta de un gasto (o todo lo pendiente hasta él). */
+function payButton(row, currency) {
+  if (!row || row.pending === 0) return '';
+  const onlyThis = row.pendingUpTo === row.pending;
+  const label = onlyThis ? 'Pagar lo que falta' : 'Pagar hasta aquí';
+  return `<button class="btn pay" type="button" data-pay="${row.pendingUpTo}" data-pay-note="${esc('Pago: ' + row.expense.concept)}">
+      ${icon('check')} ${label} · <span class="num">${money(row.pendingUpTo, currency)}</span>
+    </button>
+    ${onlyThis ? '' : `<p class="note">Incluye ${money(row.pendingUpTo - row.pending, currency)} de gastos anteriores, que se cubren antes por orden FIFO.</p>`}`;
 }
 
 function deleteItems(kind, ids) {
@@ -1488,6 +1557,13 @@ function showToast(message, undo = null) {
 // Clics globales por data-action
 document.addEventListener('click', ev => {
   if (ev.target.closest('[data-sheet="close"]')) { closeSheet(); return; }
+
+  // Botón de pago del Resumen (los de dentro de una hoja los gestiona su formulario).
+  const pay = ev.target.closest('[data-pay]');
+  if (pay && pay.isConnected && !pay.closest('#sheet')) {
+    registerPayment(ui.currency, Number(pay.dataset.pay), pay.dataset.payNote);
+    return;
+  }
 
   const el = ev.target.closest('[data-action]');
   if (!el) return;

@@ -1,6 +1,6 @@
 // Service worker: guarda la app en caché para que funcione sin conexión.
 // Cambia VERSION cada vez que modifiques algún archivo para que el móvil descargue la nueva versión.
-const VERSION = 'cuentas-v1';
+const VERSION = 'cuentas-v2';
 const FILES = [
   './',
   'index.html',
