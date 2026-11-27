@@ -78,7 +78,8 @@ body {
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
-svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* Iconos (la gráfica tiene sus propios estilos) */
+svg:not(.chart) { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 .num { font-variant-numeric: tabular-nums; }
 
@@ -145,7 +146,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .card h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
 
 .hero {
-  background: linear-gradient(140deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #9b59ff));
+  /* Colores fijos: el texto blanco tiene que leerse igual en modo claro y oscuro */
+  background: linear-gradient(140deg, #4652c9, #7448d6);
   color: #fff; padding: 20px;
 }
 .hero .label { opacity: .85; font-size: 14px; font-weight: 500; }
@@ -326,7 +328,6 @@ textarea.input { height: 140px; padding: 12px 14px; resize: vertical; font-famil
 .btn.primary { background: var(--accent); color: var(--on-accent); }
 .btn.soft { background: var(--surface-2); }
 .btn.danger { background: var(--bad-soft); color: var(--bad); }
-.btn.pay { background: var(--ok-soft); color: var(--ok); }
 .btn svg { width: 20px; height: 20px; }
 .btn-row { display: flex; gap: 10px; margin-top: 20px; }
 .btn-row .btn { flex: 1; }
@@ -372,3 +373,89 @@ textarea.input { height: 140px; padding: 12px 14px; resize: vertical; font-famil
 /* Gasto cubierto a medias: cuánto está cubierto y cuánto falta */
 .partial-txt { font-size: 12px; font-weight: 600; margin-top: 4px; color: var(--muted); }
 .partial-txt .ok { color: var(--ok); }
+
+/* ---------- Gráfica de evolución ---------- */
+:root {
+  --series-exp: #4f5bd5;
+  --series-inc: #0f9488;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --series-exp: #7f8af5; --series-inc: #2db3a0; }
+}
+:root[data-theme="dark"] { --series-exp: #7f8af5; --series-inc: #2db3a0; }
+
+.ch-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.ch-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.ch-legend strong { color: var(--text); font-weight: 650; }
+.sw { display: inline-block; width: 16px; height: 0; border-top: 2.5px solid var(--series-exp); }
+.sw.sw-inc { border-top: 2.5px dashed var(--series-inc); }
+.sw.sw-gap { height: 10px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--series-exp) 22%, transparent); }
+
+.chart-wrap { position: relative; margin: 0 -4px; }
+.chart { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.ch-grid { stroke: var(--border); stroke-width: 1; }
+.ch-base { stroke: var(--muted); stroke-opacity: .5; stroke-width: 1; }
+.ch-tick { stroke: var(--muted); stroke-opacity: .5; }
+.ch-axis { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.ch-gap { fill: color-mix(in srgb, var(--series-exp) 22%, transparent); }
+.ch-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ch-exp { stroke: var(--series-exp); }
+.ch-inc { stroke: var(--series-inc); stroke-dasharray: 5 4; }
+.ch-bracket { stroke: var(--text); stroke-opacity: .35; stroke-width: 1.5; stroke-dasharray: 2 3; }
+.ch-exp-dot, .ch-inc-dot { stroke: var(--surface); stroke-width: 2; }
+.ch-exp-dot { fill: var(--series-exp); }
+.ch-inc-dot { fill: var(--series-inc); }
+.ch-cross { display: none; pointer-events: none; }
+.ch-cross.on { display: inline; }
+.ch-cross-line { stroke: var(--muted); stroke-width: 1; }
+.ch-hit { fill: transparent; cursor: crosshair; }
+
+.ch-tip {
+  position: absolute; top: -6px; z-index: 2; pointer-events: none;
+  background: var(--text); color: var(--bg); border-radius: 12px; padding: 8px 10px;
+  font-size: 12px; display: grid; gap: 3px; box-shadow: var(--shadow); white-space: nowrap;
+}
+.ch-tip[hidden] { display: none; }
+.ch-tip span { display: flex; align-items: center; gap: 6px; }
+.ch-tip b { margin-left: auto; padding-left: 10px; }
+
+/* ---------- Tarjeta del mes ---------- */
+.month-total { font-size: 28px; font-weight: 750; letter-spacing: -.02em; }
+.trend { display: inline-block; font-size: 13px; color: var(--muted); margin-top: 2px; }
+.top-list { display: grid; gap: 12px; margin-top: 16px; }
+.top-head { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; margin-bottom: 5px; }
+.top-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.top-head small { color: var(--muted); font-weight: 600; }
+.top-row .bar { height: 6px; }
+
+/* ---------- Animaciones ---------- */
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+@keyframes grow { from { transform: scaleX(0); } }
+@keyframes reveal { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes pop { 0% { transform: scale(.6); } 60% { transform: scale(1.12); } 100% { transform: scale(1); } }
+
+.view.animate > * { animation: rise .42s cubic-bezier(.2, .8, .2, 1) both; }
+.view.animate > *:nth-child(2) { animation-delay: .04s; }
+.view.animate > *:nth-child(3) { animation-delay: .08s; }
+.view.animate > *:nth-child(4) { animation-delay: .12s; }
+.view.animate > *:nth-child(5) { animation-delay: .16s; }
+.view.animate > *:nth-child(6) { animation-delay: .2s; }
+.view.animate > *:nth-child(n+7) { animation-delay: .24s; }
+
+.view.animate .bar > span { transform-origin: left; animation: grow .8s cubic-bezier(.2, .8, .2, 1) .15s both; }
+.view.animate .ch-plot { animation: reveal 1.1s cubic-bezier(.4, 0, .2, 1) .2s both; }
+
+.tab[aria-current="page"] .ic { animation: pop .3s ease-out; }
+.row.selected .check { animation: pop .22s ease-out; }
+.fab { transition: transform .15s, box-shadow .2s; }
+.btn, .chip, .pill-btn, .settings-item, .acct-row { transition: transform .12s, background-color .15s; }
+.btn:active, .chip:active, .pill-btn:active { transform: scale(.97); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* ---------- Recordatorio de copia de seguridad ---------- */
+.backup-card .cp-icon { background: var(--accent-soft); color: var(--accent); }
+.btn.small { height: 38px; padding: 0 14px; border-radius: 12px; font-size: 14px; margin-top: 10px; }
+.btn.small svg { width: 17px; height: 17px; }

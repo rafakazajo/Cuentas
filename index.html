@@ -3,6 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!--
+    Política de seguridad: solo se ejecutan scripts de este mismo sitio (nada externo
+    ni código inyectado). Los estilos en línea se permiten porque la app los usa para
+    anchos de barras y colores de cuentas.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Cuentas</title>
   <meta name="description" content="Control de gastos pendientes de reponer, con reparto FIFO de ingresos.">
   <meta name="theme-color" content="#f4f5f9" media="(prefers-color-scheme: light)">
@@ -34,6 +40,7 @@
 
   <input type="file" id="fileInput" hidden>
 
+  <script src="calculos.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

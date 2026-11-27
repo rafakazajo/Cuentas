@@ -43,12 +43,6 @@ function esc(value) {
 
 function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
-function pad(n) { return String(n).padStart(2, '0'); }
-
-function toISO(date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 function todayISO() { return toISO(new Date()); }
 
 function addDaysISO(iso, days) {
@@ -83,47 +77,9 @@ function money(cents, currency) {
   return moneyFormatters[currency].format(cents / 100);
 }
 
-/** Texto del usuario -> céntimos. Acepta "16,16", "16.16", "1.234,56" y "1 234". */
-function parseAmount(text) {
-  let s = String(text ?? '').trim().replace(/[\s€₸]/g, '');
-  if (!s) return null;
-  const lastComma = s.lastIndexOf(',');
-  const lastDot = s.lastIndexOf('.');
-  if (lastComma > -1 && lastDot > -1) {
-    // El último separador que aparece es el decimal; el otro es de miles.
-    const decimal = lastComma > lastDot ? ',' : '.';
-    const thousands = decimal === ',' ? '.' : ',';
-    s = s.split(thousands).join('').replace(decimal, '.');
-  } else {
-    s = s.replace(',', '.');
-  }
-  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
-  const cents = Math.round(parseFloat(s) * 100);
-  return cents > 0 ? cents : null;
-}
-
 /** Céntimos -> texto editable ("16,16"). */
 function amountToInput(cents) {
   return (cents / 100).toFixed(2).replace('.', ',');
-}
-
-/** Fechas que llegan de Excel o de texto pegado -> "AAAA-MM-DD". */
-function parseLooseDate(value) {
-  if (value instanceof Date && !isNaN(value)) return toISO(value);
-  if (typeof value === 'number' && value > 20000 && value < 80000) {
-    // Número de serie de Excel (días desde 1899-12-30).
-    const date = new Date(Math.round((value - 25569) * 86400 * 1000));
-    return toISO(new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-  }
-  const s = String(value ?? '').trim();
-  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
-  m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
-  if (m) {
-    const year = m[3].length === 2 ? '20' + m[3] : m[3];
-    return `${year}-${pad(m[2])}-${pad(m[1])}`;
-  }
-  return null;
 }
 
 function colorFor(account) {
@@ -137,9 +93,6 @@ function initials(text) {
   if (!words.length) return '?';
   return (words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0]).toUpperCase();
 }
-
-const byDateAsc = (a, b) => a.date.localeCompare(b.date) || a.seq - b.seq;
-const byDateDesc = (a, b) => byDateAsc(b, a);
 
 /* ======================================================================
  * Estado y persistencia
@@ -169,6 +122,7 @@ function loadState() {
 let state = loadState();
 
 function save() {
+  state.updatedAt = Date.now();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (err) {
@@ -213,77 +167,9 @@ function setClipboard(kind, items) {
  * Cálculos (equivalentes a las fórmulas del Excel)
  * ==================================================================== */
 
-/**
- * Calcula el reparto FIFO de una moneda.
- * Excel: Repuesto = MAX(0, MIN(Importe, TotalIngresos - SumaGastosAnteriores))
- *        Pendiente = MAX(0, Importe - Repuesto)
- */
+/** Reparto FIFO de una moneda con los datos actuales (la lógica está en calculos.js). */
 function compute(currency) {
-  const expenses = state.expenses.filter(e => e.currency === currency).sort(byDateAsc);
-  const incomes = state.incomes.filter(i => i.currency === currency).sort(byDateAsc);
-  const totalIncome = incomes.reduce((sum, i) => sum + i.cents, 0);
-
-  let cumulative = 0;
-  const rows = expenses.map(expense => {
-    const before = cumulative;
-    cumulative += expense.cents;
-    const covered = Math.max(0, Math.min(expense.cents, totalIncome - before));
-    return { expense, before, after: cumulative, covered, pending: expense.cents - covered, checkpoints: [] };
-  });
-  const totalExpense = cumulative;
-
-  // Lo que habría que pagar para dejar cubierto cada gasto: por FIFO, su pendiente
-  // más el de todos los gastos anteriores.
-  let pendingSoFar = 0;
-  for (const row of rows) {
-    pendingSoFar += row.pending;
-    row.pendingUpTo = pendingSoFar;
-  }
-
-  // Reparto de cada ingreso: qué gastos cubre y dónde se queda (punto de control).
-  let start = 0;
-  const incomeRows = incomes.map(income => {
-    const end = start + income.cents;
-    const covers = [];
-    let checkpoint = null;
-    for (const row of rows) {
-      if (row.after <= start) continue;
-      if (row.before >= end) break;
-      const part = Math.min(end, row.after) - Math.max(start, row.before);
-      if (part > 0) covers.push({ row, cents: part });
-      if (row.before < end && end < row.after) {
-        checkpoint = { row, remaining: row.after - end };
-        row.checkpoints.push({ income, remaining: row.after - end });
-      }
-    }
-    const unassigned = Math.max(0, end - Math.max(start, totalExpense));
-    start = end;
-    return { income, covers, checkpoint, unassigned };
-  });
-
-  const covered = Math.min(totalIncome, totalExpense);
-  const byAccount = new Map();
-  for (const account of state.accounts[currency] || []) byAccount.set(account, { total: 0, pending: 0 });
-  for (const row of rows) {
-    const key = row.expense.account || 'Sin cuenta';
-    if (!byAccount.has(key)) byAccount.set(key, { total: 0, pending: 0 });
-    const acc = byAccount.get(key);
-    acc.total += row.expense.cents;
-    acc.pending += row.pending;
-  }
-
-  // Gasto en el que está ahora mismo el reparto (parcialmente cubierto),
-  // o el primero sin cubrir si el último ingreso cuadró justo.
-  const current = rows.find(r => r.covered > 0 && r.pending > 0) || rows.find(r => r.pending > 0) || null;
-
-  return {
-    currency, rows, incomeRows, totalIncome, totalExpense, covered,
-    pending: totalExpense - covered,
-    unassigned: Math.max(0, totalIncome - totalExpense),
-    byAccount, current,
-    rowById: new Map(rows.map(r => [r.expense.id, r])),
-    incomeById: new Map(incomeRows.map(r => [r.income.id, r])),
-  };
+  return computeFIFO(state.expenses, state.incomes, state.accounts[currency] || [], currency);
 }
 
 /* ======================================================================
@@ -350,6 +236,10 @@ function icon(name) {
  * Render principal
  * ==================================================================== */
 
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let lastViewKey = '';
+let lastHero = null; // { currency, cents } del último importe mostrado en el Resumen
+
 function render() {
   document.documentElement.dataset.theme = state.theme === 'auto' ? '' : state.theme;
   if (state.theme === 'auto') delete document.documentElement.dataset.theme;
@@ -365,7 +255,46 @@ function render() {
   if (ui.view === 'ingresos') view.innerHTML = viewIncomes(calc);
   if (ui.view === 'ajustes') view.innerHTML = viewSettings();
 
+  // Animación de entrada solo al cambiar de pestaña o de moneda,
+  // no en cada repintado (por ejemplo, al escribir en el buscador).
+  const viewKey = ui.view + ':' + ui.currency;
+  const entering = viewKey !== lastViewKey;
+  lastViewKey = viewKey;
+  if (entering) {
+    view.classList.remove('animate');
+    void view.offsetWidth; // fuerza al navegador a reiniciar la animación
+    view.classList.add('animate');
+  }
+
+  if (ui.view === 'resumen') {
+    animateHero(calc, entering);
+    setupChart();
+  }
+
   $('#fab').hidden = ui.view === 'ajustes' || ui.selecting;
+}
+
+/** El importe pendiente "cuenta" hasta su valor al entrar o cuando cambia. */
+function animateHero(calc, entering) {
+  const el = $('.hero .big');
+  if (!el) return;
+  const to = calc.pending;
+  const same = lastHero && lastHero.currency === calc.currency;
+  const from = entering || !same ? 0 : lastHero.cents;
+  lastHero = { currency: calc.currency, cents: to };
+  if (from === to || reduceMotion.matches) return;
+
+  const duration = 700;
+  const start = performance.now();
+  const step = now => {
+    if (!el.isConnected) return;
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = money(Math.round(from + (to - from) * eased), calc.currency);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  el.textContent = money(from, calc.currency);
+  requestAnimationFrame(step);
 }
 
 function currencySwitch() {
@@ -416,6 +345,7 @@ function renderTopbar() {
 function renderBottombar() {
   const bar = $('#bottombar');
   if (ui.selecting) {
+    bar.dataset.view = '';
     const n = ui.selected.size;
     bar.innerHTML = `<div class="selbar">
       <button data-action="cancel-select" aria-label="Cancelar">${icon('close')}Cancelar</button>
@@ -428,6 +358,8 @@ function renderBottombar() {
     return;
   }
   const tabs = [['resumen', 'Resumen', 'home'], ['gastos', 'Gastos', 'list'], ['ingresos', 'Ingresos', 'income'], ['ajustes', 'Ajustes', 'settings']];
+  if (bar.dataset.view === ui.view) return; // ya está pintada con la pestaña correcta
+  bar.dataset.view = ui.view;
   bar.innerHTML = `<div class="inner">${tabs.map(([id, label, ic]) => `
     <button class="tab" data-action="tab" data-value="${id}" ${ui.view === id ? 'aria-current="page"' : ''}>
       <span class="ic">${icon(ic)}</span>${label}
@@ -465,6 +397,20 @@ function viewSummary(calc) {
     <div class="stat ${calc.unassigned ? 'ok' : ''}"><div class="label">Ingresos sin asignar</div><div class="value num">${money(calc.unassigned, cur)}</div></div>
   </div>`;
 
+  // Recordatorio de copia de seguridad
+  if (needsBackup()) {
+    html += `<div class="card cp-card backup-card">
+      <div class="cp-icon">${icon('download')}</div>
+      <div>
+        <strong>Haz una copia de seguridad</strong>
+        <p>${state.lastBackup
+          ? `La última fue hace ${daysSince(state.lastBackup)} días y has hecho cambios desde entonces.`
+          : 'Tus datos solo están en este móvil. Guarda una copia en Drive o en tu PC.'}</p>
+        <button class="btn soft small" data-action="export-json">${icon('download')} Guardar copia</button>
+      </div>
+    </div>`;
+  }
+
   // Punto de control actual
   if (calc.current) {
     const r = calc.current;
@@ -476,7 +422,6 @@ function viewSummary(calc) {
         <p>${partial
           ? `El último ingreso se quedó en <strong>${esc(r.expense.concept)}</strong> (${formatDay(r.expense.date)}): cubiertos ${money(r.covered, cur)}, faltan <strong class="num">${money(r.pending, cur)}</strong>.`
           : `Los ingresos cuadraron justo. El siguiente gasto por cubrir es <strong>${esc(r.expense.concept)}</strong> (${formatDay(r.expense.date)}, ${money(r.pending, cur)}).`}</p>
-        <div class="btn-col" style="margin-top:12px">${payButton(r, cur)}</div>
       </div>
     </div>`;
   } else if (calc.rows.length) {
@@ -485,6 +430,9 @@ function viewSummary(calc) {
       <div><strong>Todo repuesto</strong><p>No queda nada pendiente en ${cur}.</p></div>
     </div>`;
   }
+
+  html += evolutionChart(calc);
+  html += monthCard(calc);
 
   // Pendiente por cuenta
   const accounts = [...calc.byAccount.entries()].filter(([, v]) => v.total > 0 || v.pending > 0);
@@ -511,6 +459,220 @@ function viewSummary(calc) {
     </div>`;
   }
   return html;
+}
+
+/* ---------- Gráfica de evolución (gastos e ingresos acumulados) ---------- */
+
+let chartData = null;
+
+const compactFormatters = {};
+function moneyCompact(cents, currency) {
+  if (!compactFormatters[currency]) {
+    compactFormatters[currency] = new Intl.NumberFormat('es-ES', {
+      style: 'currency', currency, maximumFractionDigits: 0, useGrouping: 'always',
+    });
+  }
+  return compactFormatters[currency].format(cents / 100);
+}
+
+/** Máximo "redondo" para el eje y y el paso entre líneas de la cuadrícula. */
+function niceScale(max) {
+  const rough = Math.max(max, 1) / 3;
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const n = rough / mag;
+  const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+  const stepV = nice * mag;
+  return { max: Math.ceil(max / stepV) * stepV, step: stepV };
+}
+
+function evolutionChart(calc) {
+  const cur = calc.currency;
+  const events = [
+    ...calc.rows.map(r => ({ date: r.expense.date, exp: r.expense.cents, inc: 0 })),
+    ...calc.incomeRows.map(r => ({ date: r.income.date, exp: 0, inc: r.income.cents })),
+  ].sort((a, b) => a.date.localeCompare(b.date));
+
+  // Acumulado al final de cada día con movimientos
+  const days = [];
+  let exp = 0;
+  let inc = 0;
+  for (const ev of events) {
+    exp += ev.exp;
+    inc += ev.inc;
+    const last = days[days.length - 1];
+    if (last && last.date === ev.date) { last.exp = exp; last.inc = inc; }
+    else days.push({ date: ev.date, exp, inc });
+  }
+  if (days.length < 2) return '';
+
+  const W = 340, H = 190, padL = 50, padR = 10, padT = 10, padB = 26;
+  const t0 = parseISO(days[0].date).getTime();
+  const t1 = parseISO(days[days.length - 1].date).getTime();
+  const span = Math.max(t1 - t0, 86400000);
+  const scale = niceScale(Math.max(exp, inc));
+  const x = iso => padL + ((parseISO(iso).getTime() - t0) / span) * (W - padL - padR);
+  const y = v => padT + (1 - v / scale.max) * (H - padT - padB);
+  const x0 = x(days[0].date);
+  const xEnd = x(days[days.length - 1].date);
+
+  // Escalones: el acumulado se mantiene hasta el siguiente día con movimientos.
+  const stepPath = key => `M${x0},${y(0)}V${y(days[0][key])}` +
+    days.slice(1).map(d => `H${x(d.date).toFixed(1)}V${y(d[key]).toFixed(1)}`).join('');
+  const areaPath = key => `${stepPath(key)}V${y(0)}H${x0}Z`;
+
+  // Cuadrícula horizontal
+  let grid = '';
+  for (let v = 0; v <= scale.max + 1; v += scale.step) {
+    grid += `<line class="ch-grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>
+      <text class="ch-axis" x="${padL - 6}" y="${y(v) + 3.5}" text-anchor="end">${moneyCompact(v, cur)}</text>`;
+  }
+
+  // Meses en el eje x
+  let ticks = '';
+  const first = parseISO(days[0].date);
+  const cursor = new Date(first.getFullYear(), first.getMonth() + 1, 1);
+  const monthShort = new Intl.DateTimeFormat('es-ES', { month: 'short' });
+  if ((cursor.getTime() - t0) / span > 0.12) {
+    ticks += `<text class="ch-axis" x="${x0}" y="${H - 8}">${monthShort.format(first).replace('.', '')}</text>`;
+  }
+  while (cursor.getTime() <= t1) {
+    const cx = x(toISO(cursor));
+    ticks += `<line class="ch-tick" x1="${cx}" x2="${cx}" y1="${y(0)}" y2="${y(0) + 4}"/>
+      <text class="ch-axis" x="${cx}" y="${H - 8}" text-anchor="middle">${monthShort.format(cursor).replace('.', '')}</text>`;
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+
+  const lastDay = days[days.length - 1];
+  const gapTop = y(lastDay.exp);
+  const gapBottom = y(lastDay.inc);
+
+  chartData = { days, x, y, cur, padT, padB, H, W };
+
+  return `<div class="card chart-card">
+    <h2>Evolución</h2>
+    <div class="ch-legend">
+      <span><i class="sw sw-exp"></i>Gastos <strong class="num">${money(lastDay.exp, cur)}</strong></span>
+      <span><i class="sw sw-inc"></i>Ingresos <strong class="num">${money(lastDay.inc, cur)}</strong></span>
+      <span><i class="sw sw-gap"></i>Pendiente <strong class="num">${money(Math.max(0, lastDay.exp - lastDay.inc), cur)}</strong></span>
+    </div>
+    <div class="chart-wrap">
+      <svg class="chart" viewBox="0 0 ${W} ${H}" role="img"
+        aria-label="Gastos acumulados ${money(lastDay.exp, cur)} e ingresos acumulados ${money(lastDay.inc, cur)}">
+        <defs>
+          <mask id="chGapMask"><rect x="0" y="0" width="${W}" height="${H}" fill="#fff"/><path d="${areaPath('inc')}" fill="#000"/></mask>
+        </defs>
+        ${grid}
+        <line class="ch-base" x1="${padL}" x2="${W - padR}" y1="${y(0)}" y2="${y(0)}"/>
+        ${ticks}
+        <g class="ch-plot">
+          <path class="ch-gap" d="${areaPath('exp')}" mask="url(#chGapMask)"/>
+          <path class="ch-line ch-exp" d="${stepPath('exp')}"/>
+          <path class="ch-line ch-inc" d="${stepPath('inc')}"/>
+          ${lastDay.exp > lastDay.inc ? `<line class="ch-bracket" x1="${xEnd}" x2="${xEnd}" y1="${gapTop}" y2="${gapBottom}"/>` : ''}
+          <circle class="ch-end ch-exp-dot" cx="${xEnd}" cy="${gapTop}" r="4"/>
+          <circle class="ch-end ch-inc-dot" cx="${xEnd}" cy="${gapBottom}" r="4"/>
+        </g>
+        <g class="ch-cross">
+          <line class="ch-cross-line" x1="0" x2="0" y1="${padT}" y2="${y(0)}"/>
+          <circle class="ch-exp-dot" r="4.5"/>
+          <circle class="ch-inc-dot" r="4.5"/>
+        </g>
+        <rect class="ch-hit" x="${padL}" y="0" width="${W - padL - padR}" height="${H}"/>
+      </svg>
+      <div class="ch-tip" hidden></div>
+    </div>
+    <p class="note">Desliza el dedo por la gráfica para ver cada día.</p>
+  </div>`;
+}
+
+/** Cruceta y tooltip de la gráfica al tocar o pasar el ratón. */
+function setupChart() {
+  const svg = $('.chart');
+  if (!svg || !chartData) return;
+  const { days, x, y, cur } = chartData;
+  const cross = $('.ch-cross', svg);
+  const tip = $('.ch-tip');
+  const wrap = $('.chart-wrap');
+
+  const show = ev => {
+    const rect = svg.getBoundingClientRect();
+    const vx = ((ev.clientX - rect.left) / rect.width) * chartData.W;
+    // Día con movimientos más cercano al dedo
+    let best = days[0];
+    for (const d of days) if (Math.abs(x(d.date) - vx) < Math.abs(x(best.date) - vx)) best = d;
+    const cx = x(best.date);
+    cross.classList.add('on');
+    const [line, dExp, dInc] = cross.children;
+    line.setAttribute('x1', cx);
+    line.setAttribute('x2', cx);
+    dExp.setAttribute('cx', cx); dExp.setAttribute('cy', y(best.exp));
+    dInc.setAttribute('cx', cx); dInc.setAttribute('cy', y(best.inc));
+
+    tip.innerHTML = `<strong>${formatDay(best.date)}</strong>
+      <span><i class="sw sw-exp"></i>Gastos <b class="num">${money(best.exp, cur)}</b></span>
+      <span><i class="sw sw-inc"></i>Ingresos <b class="num">${money(best.inc, cur)}</b></span>
+      <span><i class="sw sw-gap"></i>Pendiente <b class="num">${money(Math.max(0, best.exp - best.inc), cur)}</b></span>`;
+    tip.hidden = false;
+    const px = (cx / chartData.W) * rect.width;
+    const tipW = tip.offsetWidth;
+    const left = Math.min(Math.max(px - tipW / 2, 0), wrap.clientWidth - tipW);
+    tip.style.left = left + 'px';
+  };
+  const hide = () => { cross.classList.remove('on'); tip.hidden = true; };
+
+  const hit = $('.ch-hit', svg);
+  hit.addEventListener('pointerdown', show);
+  hit.addEventListener('pointermove', show);
+  hit.addEventListener('pointerleave', hide);
+  hit.addEventListener('pointercancel', hide);
+}
+
+/* ---------- Tarjeta del mes: total y en qué se va ---------- */
+
+function monthCard(calc) {
+  const cur = calc.currency;
+  const months = [...new Set(calc.rows.map(r => r.expense.date.slice(0, 7)))].sort();
+  if (!months.length) return '';
+  const thisMonth = todayISO().slice(0, 7);
+  const month = months.includes(thisMonth) ? thisMonth : months[months.length - 1];
+  const [yy, mm] = month.split('-').map(Number);
+  const prev = toISO(new Date(yy, mm - 2, 1)).slice(0, 7);
+
+  const inMonth = calc.rows.filter(r => r.expense.date.startsWith(month));
+  const total = inMonth.reduce((sum, r) => sum + r.expense.cents, 0);
+  const prevTotal = calc.rows.filter(r => r.expense.date.startsWith(prev)).reduce((sum, r) => sum + r.expense.cents, 0);
+  const monthName = name => new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(parseISO(name + '-01'));
+
+  let compare = '';
+  if (prevTotal > 0) {
+    const diff = Math.round(((total - prevTotal) / prevTotal) * 100);
+    const arrow = diff > 0 ? '↑' : diff < 0 ? '↓' : '=';
+    compare = `<span class="trend">${arrow} ${Math.abs(diff)}% que en ${monthName(prev)} (${money(prevTotal, cur)})</span>`;
+  }
+
+  // Agrupar por concepto, sin distinguir mayúsculas
+  const groups = new Map();
+  for (const r of inMonth) {
+    const key = r.expense.concept.trim().toLowerCase();
+    const g = groups.get(key) || { name: r.expense.concept.trim(), cents: 0, count: 0 };
+    g.cents += r.expense.cents;
+    g.count += 1;
+    groups.set(key, g);
+  }
+  const top = [...groups.values()].sort((a, b) => b.cents - a.cents).slice(0, 5);
+  const maxTop = top.length ? top[0].cents : 1;
+
+  return `<div class="card month-card">
+    <h2>Gastos de ${monthName(month)}</h2>
+    <div class="month-total num">${money(total, cur)}</div>
+    ${compare}
+    <div class="top-list">
+      ${top.map(g => `<div class="top-row">
+        <div class="top-head"><span>${esc(g.name)}${g.count > 1 ? ` <small>×${g.count}</small>` : ''}</span><strong class="num">${money(g.cents, cur)}</strong></div>
+        <div class="bar"><span style="width:${Math.max(3, Math.round((g.cents / maxTop) * 100))}%"></span></div>
+      </div>`).join('')}
+    </div>
+  </div>`;
 }
 
 /* ---------- Vista: Gastos ---------- */
@@ -661,7 +823,7 @@ function viewSettings() {
     </button>
     <button class="settings-item" data-action="export-json">
       <span class="ic">${icon('file')}</span>
-      <span class="txt">Copia de seguridad<small>Descarga todos los datos en un archivo .json</small></span>
+      <span class="txt">Copia de seguridad<small>${state.lastBackup ? `Última: ${formatDay(toISO(new Date(state.lastBackup))).toLowerCase()}` : 'Aún no has hecho ninguna'} · archivo .json</small></span>
     </button>
     <button class="settings-item" data-action="import-json">
       <span class="ic">${icon('upload')}</span>
@@ -776,8 +938,7 @@ function openExpenseForm(existing = null, preset = null) {
         <li><span>Repuesto por ingresos (FIFO)</span><strong class="num">${money(r.covered, existing.currency)}</strong></li>
         <li><span>Pendiente</span><strong class="num">${money(r.pending, existing.currency)}</strong></li>
         ${r.checkpoints.map(c => `<li><span>Punto de control (ingreso ${formatDay(c.income.date)})</span><strong class="num" style="color:var(--warn)">${money(c.remaining, existing.currency)}</strong></li>`).join('')}
-      </ul>
-      ${r.pending ? `<div class="btn-col" style="margin-top:12px">${payButton(r, existing.currency)}</div>` : ''}`;
+      </ul>`;
     }
   }
 
@@ -835,12 +996,6 @@ function openExpenseForm(existing = null, preset = null) {
     conceptInput.addEventListener('input', renderSuggestions);
 
     sheet.addEventListener('click', ev => {
-      const pay = ev.target.closest('[data-pay]');
-      if (pay) {
-        ev.stopPropagation(); // que no lo vuelva a registrar el manejador general
-        registerPayment(existing.currency, Number(pay.dataset.pay), pay.dataset.payNote);
-        return;
-      }
       const sug = ev.target.closest('[data-suggest]');
       if (sug) {
         const f = $('#fSuggest', sheet)._list[Number(sug.dataset.suggest)];
@@ -1044,26 +1199,6 @@ function collectionFor(kind) {
   return kind === 'expense' ? state.expenses : state.incomes;
 }
 
-function registerPayment(currency, cents, note) {
-  const snap = snapshot();
-  state.incomes.push({ id: uid(), seq: nextSeq(), date: todayISO(), cents, currency, note });
-  save();
-  closeSheet();
-  render();
-  showToast(`Pago de ${money(cents, currency)} registrado`, () => restore(snap));
-}
-
-/** Botón para pagar lo que falta de un gasto (o todo lo pendiente hasta él). */
-function payButton(row, currency) {
-  if (!row || row.pending === 0) return '';
-  const onlyThis = row.pendingUpTo === row.pending;
-  const label = onlyThis ? 'Pagar lo que falta' : 'Pagar hasta aquí';
-  return `<button class="btn pay" type="button" data-pay="${row.pendingUpTo}" data-pay-note="${esc('Pago: ' + row.expense.concept)}">
-      ${icon('check')} ${label} · <span class="num">${money(row.pendingUpTo, currency)}</span>
-    </button>
-    ${onlyThis ? '' : `<p class="note">Incluye ${money(row.pendingUpTo - row.pending, currency)} de gastos anteriores, que se cubren antes por orden FIFO.</p>`}`;
-}
-
 function deleteItems(kind, ids) {
   const snap = snapshot();
   const set = new Set(ids);
@@ -1214,7 +1349,7 @@ function downloadFile(name, blob) {
   // Dentro de un iframe (p. ej. la vista previa en claude.ai) las descargas están bloqueadas.
   if (window.self !== window.top) {
     showToast('Las descargas no funcionan en la vista previa. Usa la app instalada.');
-    return;
+    return false;
   }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1224,15 +1359,23 @@ function downloadFile(name, blob) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return true;
 }
 
 /** Convierte el Excel original (hojas EUR, KZT, Ingresos) al formato de la app. */
 function parseWorkbook(XLSX, wb) {
   const result = { expenses: [], incomes: [], accounts: { EUR: [], KZT: [] }, skipped: 0 };
-  const rowsOf = name => {
+  const allRowsOf = name => {
     const ws = wb.Sheets[name];
-    return ws ? XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }).slice(1) : [];
+    return ws ? XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }) : [];
   };
+  const rowsOf = name => allRowsOf(name).slice(1);
+
+  // Un Excel exportado por esta app tiene la columna "Moneda" en Ingresos. En ese caso
+  // los ingresos ya traen su moneda y la columna E de KZT es el repuesto calculado,
+  // no un repuesto manual (si se leyera, se contaría dos veces).
+  const incomeHeader = allRowsOf('Ingresos')[0] || [];
+  const fromThisApp = String(incomeHeader[2] ?? '').trim().toLowerCase() === 'moneda';
 
   for (const currency of CURRENCIES) {
     let kztRepuesto = 0;
@@ -1247,7 +1390,7 @@ function parseWorkbook(XLSX, wb) {
       result.expenses.push({ date, concept: String(concept ?? '').trim() || 'Sin concepto', cents, account: acc, currency });
       if (acc && !result.accounts[currency].includes(acc)) result.accounts[currency].push(acc);
       // En la hoja KZT el repuesto se metía a mano (columna E). Lo convertimos en un ingreso.
-      if (currency === 'KZT' && typeof repuesto === 'number' && repuesto > 0) {
+      if (!fromThisApp && currency === 'KZT' && typeof repuesto === 'number' && repuesto > 0) {
         kztRepuesto += Math.round(repuesto * 100);
         if (!firstDate || date < firstDate) firstDate = date;
       }
@@ -1258,12 +1401,17 @@ function parseWorkbook(XLSX, wb) {
   }
 
   for (const row of rowsOf('Ingresos')) {
-    const [rawDate, rawAmount] = row;
+    const [rawDate, rawAmount, rawCurrency, rawNote] = row;
     if (rawDate == null && rawAmount == null) continue;
     const date = parseLooseDate(rawDate);
     const cents = typeof rawAmount === 'number' ? Math.round(rawAmount * 100) : parseAmount(rawAmount);
     if (!date || !cents) { result.skipped++; continue; }
-    result.incomes.push({ date, cents, currency: 'EUR', note: '' });
+    const cur = String(rawCurrency ?? '').trim().toUpperCase();
+    result.incomes.push({
+      date, cents,
+      currency: fromThisApp && CURRENCIES.includes(cur) ? cur : 'EUR',
+      note: fromThisApp && rawNote ? String(rawNote).trim() : '',
+    });
   }
   return result;
 }
@@ -1371,9 +1519,47 @@ async function exportExcel() {
   downloadFile(`Cuentas-${todayISO()}.xlsx`, new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
 }
 
-function exportJSON() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-  downloadFile(`cuentas-copia-${todayISO()}.json`, blob);
+/** Días que han pasado desde una marca de tiempo (ms). */
+function daysSince(ms) {
+  return Math.floor((Date.now() - ms) / 86400000);
+}
+
+/** Hace falta recordar la copia si hay datos y cambios sin copiar desde hace una semana. */
+function needsBackup() {
+  if (!state.expenses.length && !state.incomes.length) return false;
+  if (!state.lastBackup) return true;
+  return (state.updatedAt || 0) > state.lastBackup && daysSince(state.lastBackup) >= 7;
+}
+
+function markBackupDone() {
+  state.lastBackup = Date.now();
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); // sin tocar updatedAt
+  } catch { /* nada */ }
+  render();
+  showToast('Copia de seguridad guardada');
+}
+
+async function exportJSON() {
+  const name = `cuentas-copia-${todayISO()}.json`;
+  const json = JSON.stringify({ ...state, lastBackup: Date.now() }, null, 2);
+
+  // En el móvil se abre el menú de compartir (Drive, correo...). En el PC, se descarga.
+  const isTouch = window.matchMedia('(pointer: coarse)').matches;
+  if (isTouch && window.self === window.top && navigator.canShare && typeof File !== 'undefined') {
+    const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: 'Copia de Cuentas' });
+        markBackupDone();
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return; // el usuario cerró el menú
+        // Si compartir falla por otro motivo, se descarga.
+      }
+    }
+  }
+  if (downloadFile(name, new Blob([json], { type: 'application/json' }))) markBackupDone();
 }
 
 async function importJSON() {
@@ -1536,18 +1722,22 @@ function askText({ title, label, value = '' }, onOk) {
  * ==================================================================== */
 
 let toastTimer = null;
-function showToast(message, undo = null) {
+/**
+ * Aviso en la parte inferior. `action` es lo que hace el botón (por defecto "Deshacer").
+ * Con `persistent` no se cierra solo.
+ */
+function showToast(message, action = null, { label = 'Deshacer', persistent = false } = {}) {
   const toast = $('#toast');
-  toast.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button">Deshacer</button>' : ''}`;
+  toast.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(label)}</button>` : ''}`;
   toast.hidden = false;
-  if (undo) {
+  if (action) {
     toast.querySelector('button').onclick = () => {
       toast.hidden = true;
-      undo();
+      action();
     };
   }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, undo ? 6000 : 2500);
+  if (!persistent) toastTimer = setTimeout(() => { toast.hidden = true; }, action ? 6000 : 2500);
 }
 
 /* ======================================================================
@@ -1557,13 +1747,6 @@ function showToast(message, undo = null) {
 // Clics globales por data-action
 document.addEventListener('click', ev => {
   if (ev.target.closest('[data-sheet="close"]')) { closeSheet(); return; }
-
-  // Botón de pago del Resumen (los de dentro de una hoja los gestiona su formulario).
-  const pay = ev.target.closest('[data-pay]');
-  if (pay && pay.isConnected && !pay.closest('#sheet')) {
-    registerPayment(ui.currency, Number(pay.dataset.pay), pay.dataset.payNote);
-    return;
-  }
 
   const el = ev.target.closest('[data-action]');
   if (!el) return;
@@ -1739,8 +1922,43 @@ window.addEventListener('storage', ev => {
 // Pide al navegador que no borre los datos si se queda sin espacio.
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
+/*
+ * Actualizaciones: la app abre siempre desde la copia guardada (rápido y sin conexión).
+ * Cuando hay una versión nueva publicada, se descarga en segundo plano y se avisa
+ * para recargar.
+ */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo offline */ });
+  let userAskedReload = false;
+
+  const offerUpdate = worker => {
+    showToast('Hay una versión nueva de la app', () => {
+      userAskedReload = true;
+      worker.postMessage('skipWaiting');
+    }, { label: 'Actualizar', persistent: true });
+  };
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // Solo recargamos si lo ha pedido el usuario (no en la primera instalación).
+    if (userAskedReload) location.reload();
+  });
+
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    // Ya había una versión nueva esperando
+    if (reg.waiting && navigator.serviceWorker.controller) offerUpdate(reg.waiting);
+
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) offerUpdate(worker);
+      });
+    });
+
+    // Al volver a la app (estaba en segundo plano), comprobar si hay versión nueva.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch(() => { /* sin modo offline */ });
 }
 
 render();
